@@ -3,6 +3,12 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      license_public_key:
+        description: "发行方 Ed25519 PEM 公钥（私钥绝不可填写或上传）"
+        required: true
+        type: string
 
 jobs:
   test:
@@ -20,3 +26,29 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest -q
       - run: python -m compileall -q src tests
+
+  windows-package:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Save issuer public key
+        shell: pwsh
+        env:
+          LICENSE_PUBLIC_KEY: ${{ inputs.license_public_key }}
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP "license-public.pem"
+          [System.IO.File]::WriteAllText($path, $env:LICENSE_PUBLIC_KEY)
+          "LICENSE_PUBLIC_KEY_PATH=$path" >> $env:GITHUB_ENV
+      - name: Build Windows bundle
+        shell: pwsh
+        run: .\scripts\build_windows.ps1 -LicensePublicKeyPath $env:LICENSE_PUBLIC_KEY_PATH
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YL-Video-Assistant-windows-x64
+          path: dist/YL-Video-Assistant-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30

@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 dependencies = [
+    "cryptography>=42",
     "numpy>=1.24",
     "opencv-python-headless>=4.8,<5",
     "PySide6>=6.6",
@@ -18,12 +19,17 @@ dependencies = [
 [project.optional-dependencies]
 virtual-camera = ["pyvirtualcam>=0.12"]
 dev = ["pytest>=8.0"]
+build = ["pyinstaller>=6.6"]
 
 [project.scripts]
 yl-video-assistant = "yl_video_assistant.app:main"
+yl-license-tool = "yl_video_assistant.license_tool:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+yl_video_assistant = ["license-public.pem"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

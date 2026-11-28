@@ -5,11 +5,12 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QStandardPaths, QTimer, Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -20,14 +21,56 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yl_video_assistant.licensing import LicenseError, LicenseManager
 from yl_video_assistant.processor import FaceDetectionProcessor
 
 
+class ActivationDialog(QDialog):
+    def __init__(self, manager: LicenseManager, license_path: Path) -> None:
+        super().__init__()
+        self.setWindowTitle("YL 视频助手授权")
+        self.setModal(True)
+        self._manager = manager
+        self._license_path = license_path
+        self._status = QLabel("请选择由发行方签名的许可证文件。")
+        select_button = QPushButton("导入许可证")
+        select_button.clicked.connect(self.select_license)
+
+        layout = QVBoxLayout()
+        layout.addWidget(QLabel("启动软件需要有效的许可证文件。"))
+        layout.addWidget(self._status)
+        layout.addWidget(select_button)
+        self.setLayout(layout)
+
+    def select_license(self) -> None:
+        selected_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择许可证文件",
+            "",
+            "YL 许可证 (*.json);;所有文件 (*)",
+        )
+        if not selected_path:
+            return
+        try:
+            remaining = self._manager.activate(Path(selected_path))
+            self._license_path.parent.mkdir(parents=True, exist_ok=True)
+            self._license_path.write_bytes(Path(selected_path).read_bytes())
+        except (LicenseError, OSError) as error:
+            self._status.setText(str(error))
+            return
+
+        self._status.setText(
+            "试用授权已激活。" if remaining is not None else "永久授权已激活。"
+        )
+        self.accept()
+
+
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, license_manager: LicenseManager) -> None:
         super().__init__()
         self.setWindowTitle("YL 视频助手")
         self.resize(1000, 720)
+        self._license_manager = license_manager
 
         self._capture: cv2.VideoCapture | None = None
         self._virtual_camera = None
@@ -91,6 +134,23 @@ class MainWindow(QMainWindow):
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self.read_frame)
+        self._license_timer = QTimer(self)
+        self._license_timer.setInterval(1000)
+        self._license_timer.timeout.connect(self.check_license)
+        if self._license_manager.remaining_seconds() is not None:
+            self._license_timer.start()
+
+    def check_license(self) -> None:
+        try:
+            remaining = self._license_manager.remaining_seconds()
+        except LicenseError as error:
+            self._license_timer.stop()
+            self.stop_input()
+            QMessageBox.information(self, "授权已到期", str(error))
+            self.close()
+            return
+        if remaining is not None:
+            self._status.setText(f"试用授权 · 剩余 {remaining} 秒")
 
     def choose_video(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -249,6 +309,7 @@ class MainWindow(QMainWindow):
         self._virtual_button.setText("启动虚拟摄像头")
 
     def closeEvent(self, event) -> None:
+        self._license_timer.stop()
         self.stop_input()
         self._stop_virtual_camera()
         event.accept()
@@ -256,6 +317,22 @@ class MainWindow(QMainWindow):
 
 def main() -> None:
     app = QApplication(sys.argv)
-    window = MainWindow()
+    app.setOrganizationName("YL")
+    app.setApplicationName("YL 视频助手")
+    app_data = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
+    license_path = app_data / "license.json"
+    manager = LicenseManager(app_data / "trial-state.json")
+    activated = False
+    try:
+        if license_path.is_file():
+            manager.activate(license_path)
+            activated = True
+    except LicenseError:
+        activated = False
+    if not activated:
+        dialog = ActivationDialog(manager, license_path)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+    window = MainWindow(manager)
     window.show()
     sys.exit(app.exec())
