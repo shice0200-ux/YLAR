@@ -9,6 +9,7 @@ from PySide6.QtCore import QStandardPaths, QTimer, Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from yl_video_assistant.licensing import LicenseError, LicenseManager
-from yl_video_assistant.processor import FaceDetectionProcessor
+from yl_video_assistant.processor import FaceFusionProcessor
 
 
 class ActivationDialog(QDialog):
@@ -75,7 +76,8 @@ class MainWindow(QMainWindow):
         self._capture: cv2.VideoCapture | None = None
         self._virtual_camera = None
         self._reference_image: np.ndarray | None = None
-        self._processor = FaceDetectionProcessor()
+        self._processor = FaceFusionProcessor()
+        self._fusion_enabled = False
 
         self._source = QComboBox()
         self._source.addItem("摄像头 0", userData=0)
@@ -89,18 +91,25 @@ class MainWindow(QMainWindow):
         self._reference_preview.setFixedSize(112, 112)
         self._reference_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._reference_preview.setStyleSheet("background: #17191c; color: #e6e6e6;")
+        self._consent_check = QCheckBox(
+            "我确认仅使用本人或已获明确授权的人脸，并同意画面持续显示 AI 合成标识。"
+        )
 
         self._start_button = QPushButton("开始")
         self._stop_button = QPushButton("停止")
         self._stop_button.setEnabled(False)
         self._open_video_button = QPushButton("选择视频文件")
         self._reference_button = QPushButton("导入参考照片")
+        self._fusion_button = QPushButton("启用人脸融合")
+        self._fusion_button.setEnabled(False)
         self._virtual_button = QPushButton("启动虚拟摄像头")
 
         self._start_button.clicked.connect(self.start_input)
         self._stop_button.clicked.connect(self.stop_input)
         self._open_video_button.clicked.connect(self.choose_video)
         self._reference_button.clicked.connect(self.choose_reference)
+        self._fusion_button.clicked.connect(self.toggle_fusion)
+        self._consent_check.toggled.connect(self.on_consent_changed)
         self._virtual_button.clicked.connect(self.toggle_virtual_camera)
 
         controls = QHBoxLayout()
@@ -114,16 +123,18 @@ class MainWindow(QMainWindow):
         reference_controls.addWidget(self._reference_preview)
         reference_controls.addWidget(self._reference_button)
         reference_controls.addWidget(self._reference_status, 1)
+        reference_controls.addWidget(self._fusion_button)
 
         layout = QVBoxLayout()
         layout.addLayout(controls)
         layout.addWidget(self._preview, 1)
         layout.addLayout(reference_controls)
+        layout.addWidget(self._consent_check)
         layout.addWidget(self._status)
         layout.addWidget(
             QLabel(
-                "当前版本仅检测并标注画面中的人脸；不进行身份识别或人脸替换。"
-                "参考照片只在本机预览。"
+                "融合使用面部关键点进行几何贴合，不做人脸身份识别；"
+                "仅融合单人脸画面，并持续添加不可由界面关闭的 AI 标识。"
             )
         )
 
@@ -179,8 +190,14 @@ class MainWindow(QMainWindow):
         if image is None:
             QMessageBox.warning(self, "无法读取图片", "所选文件不是可读取的图片。")
             return
+        try:
+            self._processor.set_reference_face(image)
+        except (RuntimeError, ValueError) as error:
+            QMessageBox.warning(self, "参考照片无法使用", str(error))
+            return
         self._reference_image = image
         self._reference_status.setText(f"已载入：{Path(path).name}（仅本机预览）")
+        self.update_fusion_controls()
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         height, width, channels = rgb.shape
         preview = QImage(
@@ -214,6 +231,32 @@ class MainWindow(QMainWindow):
         self._stop_button.setEnabled(True)
         self._timer.start()
 
+    def on_consent_changed(self, checked: bool) -> None:
+        if not checked:
+            self._fusion_enabled = False
+            self._fusion_button.setText("启用人脸融合")
+        self.update_fusion_controls()
+
+    def update_fusion_controls(self) -> None:
+        self._fusion_button.setEnabled(
+            self._reference_image is not None and self._consent_check.isChecked()
+        )
+
+    def toggle_fusion(self) -> None:
+        if self._fusion_enabled:
+            self._fusion_enabled = False
+            self._fusion_button.setText("启用人脸融合")
+            return
+        if self._reference_image is None or not self._consent_check.isChecked():
+            QMessageBox.information(
+                self,
+                "需要授权确认",
+                "请导入单张人脸照片，并确认你有权使用该人脸。",
+            )
+            return
+        self._fusion_enabled = True
+        self._fusion_button.setText("停止人脸融合")
+
     def stop_input(self) -> None:
         self._timer.stop()
         self._stop_virtual_camera()
@@ -236,7 +279,7 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            result = self._processor.process(frame)
+            result = self._processor.process(frame, fuse=self._fusion_enabled)
         except (RuntimeError, ValueError, cv2.error) as error:
             self.stop_input()
             QMessageBox.critical(self, "视频处理失败", str(error))
@@ -244,7 +287,15 @@ class MainWindow(QMainWindow):
 
         output = result.image
         self._show_frame(output)
-        self._status.setText(f"运行中 · 检测到 {result.face_count} 张人脸")
+        if self._fusion_enabled:
+            message = (
+                "已融合"
+                if result.fusion_applied
+                else "仅处理单人脸画面；当前未融合"
+            )
+            self._status.setText(f"运行中 · {message} · 人脸数 {result.face_count}")
+        else:
+            self._status.setText(f"运行中 · 检测到 {result.face_count} 张人脸")
         if self._virtual_camera is not None:
             try:
                 self._virtual_camera.send(cv2.cvtColor(output, cv2.COLOR_BGR2RGB))
@@ -312,6 +363,7 @@ class MainWindow(QMainWindow):
         self._license_timer.stop()
         self.stop_input()
         self._stop_virtual_camera()
+        self._processor.close()
         event.accept()
 
 
