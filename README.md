@@ -60,7 +60,8 @@ ZIP 不包含发行方私钥，也不包含客户许可证。用户首次运行 
 ## GitHub CI 与 Windows ZIP
 
 - 每次 push / pull request：Ubuntu 和 Windows、Python 3.10–3.12 运行测试。
-- 手动运行 CI workflow：在 Windows runner 上构建 onedir EXE 和 ZIP，Artifacts 保留 30 天。
+- push 到 `main`：Windows runner 自动生成一个仅用于构建验证的 ZIP（使用占位公钥，不能激活）。
+- 手动运行 CI workflow：提供发行方公钥后生成正式授权版本的 onedir EXE 和 ZIP，Artifacts 保留 30 天。
 - EXE 目录包含依赖文件、OpenCV 数据、Qt 运行时及使用说明；运行时不要只复制单个 EXE，须保留 ZIP 内整个目录。
 - Windows 安装程序签名需要发行方代码签名证书；项目不包含证书或签名密钥。
 
